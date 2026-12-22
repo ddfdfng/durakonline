@@ -1,0 +1,147 @@
+const http = require('http'), fs = require('fs'), path = require('path');
+const { WebSocketServer } = require('ws');
+const { PORT = 3000, BOT_TOKEN, WEBAPP_URL, APP_LINK = '' } = process.env;
+const page = path.join(__dirname, 'public', 'index.html');
+
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  fs.createReadStream(page).pipe(res);
+});
+
+const rooms = new Map();
+const rank = c => +c.slice(0, -1), suit = c => c.slice(-1);
+
+function deal(room) {
+  const deck = [];
+  for (const s of '♠♥♦♣') for (let r = 6; r <= 14; r++) deck.push(r + s);
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  const hands = room.players.map(() => deck.splice(0, 6));
+  const trump = suit(deck[0]); // козир лежить унизу колоди
+  const low = hands.map(h => Math.min(99, ...h.filter(c => suit(c) === trump).map(rank)));
+  const att = low.indexOf(Math.min(...low));
+  room.g = { deck, hands, trump, trumpCard: deck[0], table: [], att,
+    def: (att + 1) % hands.length, passed: new Set(), limit: 6, over: null };
+}
+
+// наступний після i гравець, у якого ще є карти
+function next(g, i) {
+  const n = g.hands.length;
+  for (let k = 1; k <= n; k++) if (g.hands[(i + k) % n].length) return (i + k) % n;
+  return i;
+}
+const attackers = g => [...g.hands.keys()].filter(p => p !== g.def && g.hands[p].length);
+
+function endRound(g, took) {
+  const def = g.def, n = g.hands.length;
+  if (took) g.hands[def].push(...g.table.flat().filter(Boolean));
+  g.table = [];
+  g.passed.clear();
+  // добирають по колу від того, хто ходив; захисник останній
+  const order = [...g.hands.keys()].map(k => (g.att + k) % n).filter(p => p !== def);
+  for (const p of [...order, def])
+    while (g.hands[p].length < 6 && g.deck.length) g.hands[p].push(g.deck.pop());
+  const left = [...g.hands.keys()].filter(p => g.hands[p].length);
+  if (!g.deck.length && left.length < 2) g.over = left.length ? left[0] : 'draw';
+  g.att = !took && g.hands[def].length ? def : next(g, def);
+  g.def = next(g, g.att);
+  g.limit = Math.min(6, g.hands[g.def].length);
+}
+
+// чи час завершувати раунд
+function check(g) {
+  if (!g.table.length || !g.table.every(x => x[1])) return;
+  if (!g.hands[g.def].length || g.table.length >= g.limit ||
+      attackers(g).every(p => g.passed.has(p))) endRound(g, false);
+}
+
+const beats = (d, a, t) =>
+  (suit(d) === suit(a) && rank(d) > rank(a)) || (suit(d) === t && suit(a) !== t);
+
+function move(g, p, m) {
+  if (g.over !== null) return;
+  const hand = g.hands[p], defending = p === g.def;
+  const open = g.table.find(x => !x[1]);
+  if (m.type === 'card' && hand.includes(m.card)) {
+    if (defending) {
+      if (!open || !beats(m.card, open[0], g.trump)) return;
+      open[1] = m.card;
+    } else {
+      const ranks = g.table.flat().filter(Boolean).map(rank);
+      if (!ranks.length && p !== g.att) return; // перший хід тільки в нападника
+      if (g.table.length >= g.limit || (ranks.length && !ranks.includes(rank(m.card)))) return;
+      g.table.push([m.card, null]);
+    }
+    hand.splice(hand.indexOf(m.card), 1);
+    g.passed.clear();
+    check(g);
+  } else if (m.type === 'take' && defending && open) endRound(g, true);
+  else if (m.type === 'pass' && !defending && g.table.length && !open) {
+    g.passed.add(p);
+    check(g);
+  }
+}
+
+function send(room) {
+  const n = room.players.length;
+  room.players.forEach((pl, i) => {
+    if (pl.ws.readyState !== 1) return;
+    const g = room.g;
+    const opps = room.players.slice(1).map((_, k) => {
+      const j = (i + k + 1) % n, o = room.players[j];
+      return { id: j, name: o.name, online: o.ws.readyState === 1, cards: g?.hands[j].length };
+    });
+    pl.ws.send(JSON.stringify({ link: APP_LINK, me: i, size: room.size, opps,
+      game: g && { hand: g.hands[i], table: g.table, trump: g.trump, trumpCard: g.trumpCard,
+        deck: g.deck.length, att: g.att, def: g.def, passed: g.passed.has(i), over: g.over } }));
+  });
+}
+
+new WebSocketServer({ server, maxPayload: 2048 }).on('connection', ws => {
+  let room, i;
+  ws.on('message', raw => {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (!m) return;
+    if (m.type === 'join' && !room) {
+      if (typeof m.room !== 'string' || typeof m.uid !== 'string') return;
+      const r = rooms.get(m.room) || { players: [], size: m.room.endsWith('_3') ? 3 : 2 };
+      let n = r.players.findIndex(p => p.uid === m.uid);
+      if (n < 0) {
+        if (r.players.length >= r.size) return ws.close(4000);
+        n = r.players.push({ uid: m.uid }) - 1;
+      }
+      Object.assign(r.players[n], { ws, name: String(m.name || 'Гравець').slice(0, 20) });
+      room = r; i = n; rooms.set(m.room, r);
+      if (r.players.length === r.size && !r.g) deal(r);
+    } else if (!room) return;
+    else if (m.type === 'again' && room.g?.over != null) deal(room);
+    else if (room.g) move(room.g, i, m);
+    room.seen = Date.now();
+    send(room);
+  });
+  ws.on('close', () => room && send(room));
+});
+
+setInterval(() => rooms.forEach((r, k) => { // чистимо покинуті кімнати
+  if (Date.now() - r.seen > 36e5 && r.players.every(p => p.ws.readyState !== 1)) rooms.delete(k);
+}), 6e5);
+
+// бот: на /start надсилає кнопку з грою
+async function bot(offset = 0) {
+  const api = (method, body) => fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+  try {
+    const { result = [] } = await api('getUpdates', { offset, timeout: 30 });
+    for (const u of result) {
+      offset = u.update_id + 1;
+      if (u.message?.text?.startsWith('/start'))
+        await api('sendMessage', { chat_id: u.message.chat.id, text: 'Зіграємо в дурака?',
+          reply_markup: { inline_keyboard: [[{ text: 'Грати', web_app: { url: WEBAPP_URL } }]] } });
+    }
+  } catch (e) { console.error(e.message); }
+  setTimeout(() => bot(offset), 1000);
+}
+if (BOT_TOKEN && WEBAPP_URL) bot();
+server.listen(PORT, () => console.log('http://localhost:' + PORT));

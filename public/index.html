@@ -1,0 +1,109 @@
+<!doctype html><html lang="uk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Дурак</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Alegreya:wght@800&family=Alegreya+Sans:wght@500;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:12px;overflow-x:hidden;text-align:center;color:#fdf6e3;font:500 17px "Alegreya Sans",system-ui,sans-serif;
+background:#0f6b3a radial-gradient(ellipse at center,#1a8a4d 0,#0f6b3a 55%,#07401f 100%) fixed}
+#top{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.chip{background:#0a4a28;border:2px solid #ffffff26;border-radius:14px;padding:8px 14px;line-height:1.25}
+.chip.on{border-color:#ffcb47}.chip b{display:block;font-weight:800}.chip small{font-size:14px;opacity:.75}
+.deck{flex-basis:100%;display:flex;align-items:center;justify-content:center;gap:12px;margin-top:4px}
+.back{width:44px;height:64px;border-radius:7px;border:3px solid #fdf6e3;background:repeating-linear-gradient(45deg,#b3263a 0 4px,#8d1c2d 4px 8px);display:grid;place-items:center;font-weight:800}
+.row{display:flex;flex-wrap:wrap;justify-content:center;align-content:center;gap:14px 20px;min-height:100px}
+.card{position:relative;flex:none;width:62px;height:92px;padding:0;border:0;border-radius:9px;background:#fffaf0;color:#1c2230;font:800 38px Alegreya,Georgia,serif;box-shadow:0 3px 8px #0006}
+.card::before{content:attr(data-v);position:absolute;top:4px;left:6px;font-size:17px}
+.card.red{color:#c0263a}
+.pair{display:flex;flex-direction:column;padding-right:10px}.pair .card+.card{margin-top:-66px;transform:translate(12px,10px) rotate(9deg)}
+#hand{gap:8px 0;padding:8px 12px 4px 0;min-height:104px}
+#hand .card{margin-right:-12px;cursor:pointer;transition:transform .12s}
+#hand .card:active{transform:translateY(-10px)}
+#status{font-weight:800;font-size:20px;margin-bottom:6px}
+.btn{padding:13px 24px;border:0;border-radius:99px;background:#ffcb47;color:#1c2230;font:800 17px "Alegreya Sans",system-ui,sans-serif;margin:4px;box-shadow:0 3px 0 #b98a14}
+.btn:active{transform:translateY(3px);box-shadow:none}
+</style></head><body>
+<div id="top">З’єднуємось…</div><div id="table" class="row"></div>
+<div><div id="status"></div><div id="actions"></div><div id="hand" class="row"></div></div>
+<script>
+const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+const q = new URLSearchParams(location.search);
+const rand = () => Math.random().toString(36).slice(2, 10);
+let room = tg?.initDataUnsafe?.start_param || q.get('room');
+let uid = localStorage.getItem('uid'); if (!uid) localStorage.setItem('uid', uid = rand() + rand());
+const $ = id => document.getElementById(id);
+const faces = { 11: 'В', 12: 'Д', 13: 'К', 14: 'Т' };
+let ws;
+const act = o => ws.readyState === 1 && ws.send(JSON.stringify(o));
+function el(tag, cls, text, onclick) {
+  const e = document.createElement(tag); e.className = cls; e.textContent = text || ''; e.onclick = onclick; return e;
+}
+function card(c, onclick) {
+  const r = c.slice(0, -1), s = c.slice(-1);
+  const b = el('button', 'card' + ('♥♦'.includes(s) ? ' red' : ''), s, onclick);
+  b.dataset.v = (faces[r] || r) + s;
+  return b;
+}
+function render({ game: g, opps, size, me, link }) {
+  for (const id of ['table', 'hand', 'actions', 'status']) $(id).replaceChildren();
+  if (!g) {
+    $('top').textContent = `Чекаємо гравців: ${opps.length + 1} з ${size}`;
+    const url = link ? link + '?startapp=' + room : location.origin + '?room=' + room;
+    $('actions').append(el('button', 'btn', 'Запросити друга', () => {
+      const share = 'https://t.me/share/url?url=' + encodeURIComponent(url) + '&text=' + encodeURIComponent('Го в дурака!');
+      tg?.initData ? tg.openTelegramLink(share) : prompt('Надішли другу це посилання', url);
+    }));
+    return;
+  }
+  const who = id => opps.find(o => o.id === id)?.name;
+  $('top').replaceChildren(...opps.map(o => {
+    const d = el('div', 'chip' + (o.id === g.att || o.id === g.def ? ' on' : ''));
+    const role = o.id === g.def ? ', відбивається' : o.id === g.att ? ', ходить' : '';
+    d.append(el('b', '', o.name), el('small', '', `карт: ${o.cards}${role}${o.online ? '' : ', не в мережі'}`));
+    return d;
+  }));
+  const deck = el('div', 'deck');
+  if (g.deck) deck.append(el('div', 'back', g.deck), card(g.trumpCard));
+  deck.append(el('span', '', 'Козир ' + g.trump));
+  $('top').append(deck);
+  for (const pair of g.table) {
+    const d = el('div', 'pair'); d.append(...pair.filter(Boolean).map(c => card(c))); $('table').append(d);
+  }
+  g.hand.sort((a, b) => (a.slice(-1) === g.trump) - (b.slice(-1) === g.trump) || parseInt(a) - parseInt(b));
+  $('hand').append(...g.hand.map(c => card(c, () => act({ type: 'card', card: c }))));
+  if (g.over !== null) {
+    $('status').textContent = g.over === 'draw' ? 'Нічия' : g.over === me ? 'Ти дурень 🙃' : 'Ти виграв!';
+    $('actions').append(el('button', 'btn', 'Ще раз', () => act({ type: 'again' })));
+    return;
+  }
+  const open = g.table.some(x => !x[1]), playing = g.hand.length > 0;
+  if (g.def === me) {
+    $('status').textContent = open ? 'Відбивайся' : g.table.length ? 'Чекай, чи підкинуть ще' : `Ходить ${who(g.att)}`;
+    if (open) $('actions').append(el('button', 'btn', 'Беру', () => act({ type: 'take' })));
+  } else if (!playing) $('status').textContent = 'Ти вже вийшов з гри';
+  else if (!g.table.length) $('status').textContent = g.att === me ? `Твій хід на ${who(g.def) || 'суперника'}` : `Ходить ${who(g.att)}`;
+  else {
+    $('status').textContent = open ? `${who(g.def)} відбивається, можна підкидати` : g.passed ? 'Чекаємо на інших' : 'Підкидай або тисни «Бито»';
+    if (!open && !g.passed) $('actions').append(el('button', 'btn', 'Бито', () => act({ type: 'pass' })));
+  }
+}
+function connect() {
+  ws = new WebSocket(location.origin.replace('http', 'ws'));
+  ws.onopen = () => act({ type: 'join', room, uid, name: tg?.initDataUnsafe?.user?.first_name });
+  ws.onmessage = e => render(JSON.parse(e.data));
+  ws.onclose = e => {
+    $('top').textContent = e.code === 4000 ? 'У кімнаті вже немає місць' : 'Зв’язок втрачено, перепідключаємось…';
+    if (e.code !== 4000) setTimeout(connect, 2000);
+  };
+}
+if (room) connect();
+else {
+  $('top').textContent = 'Нова кімната';
+  for (const n of [2, 3]) $('actions').append(el('button', 'btn', n === 2 ? 'На двох' : 'На трьох', () => {
+    room = rand() + '_' + n;
+    history.replaceState(null, '', '?room=' + room + location.hash);
+    $('actions').replaceChildren();
+    connect();
+  }));
+}
+</script></body></html>
