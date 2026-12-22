@@ -1,6 +1,8 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const { WebSocketServer } = require('ws');
-const { PORT = 3000, BOT_TOKEN, WEBAPP_URL } = process.env;
+const { PORT = 3000 } = process.env;
+const BOT_TOKEN = process.env.BOT_TOKEN?.trim();
+const WEBAPP_URL = (process.env.WEBAPP_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/$/, '');
 const page = path.join(__dirname, 'public', 'index.html');
 
 const server = http.createServer((req, res) => {
@@ -126,11 +128,13 @@ new WebSocketServer({ server, maxPayload: 2048 }).on('connection', ws => {
         bank.set(m.uid, coins(m.uid) - price);
         inventory.set(m.uid, [...have, m.skin]);
       }
-      return ws.send(JSON.stringify({ coins: coins(m.uid), owned: owned(m.uid), prices: PRICES }));
+      return ws.send(JSON.stringify({ coins: coins(m.uid), owned: owned(m.uid), prices: PRICES,
+        rooms: [...rooms].filter(([id, r]) => !r.g && r.players.length && !id.startsWith('x')).slice(0, 30)
+          .map(([id, r]) => ({ id, size: r.size, count: r.players.length, host: r.players[0].name })) }));
     }
     if (m.type === 'join' && !room) {
       if (typeof m.room !== 'string' || typeof m.uid !== 'string') return;
-      const r = rooms.get(m.room) || { players: [], size: m.room.endsWith('_3') ? 3 : 2 };
+      const r = rooms.get(m.room) || { players: [], size: +(m.room.match(/_([234])$/)?.[1] || 2) };
       let n = r.players.findIndex(p => p.uid === m.uid);
       if (n < 0) {
         if (r.players.length >= r.size) return ws.close(4000);
@@ -142,11 +146,18 @@ new WebSocketServer({ server, maxPayload: 2048 }).on('connection', ws => {
       if (r.players.length === r.size && !r.g) deal(r);
     } else if (!room) return;
     else if (m.type === 'again' && room.g?.over != null) deal(room);
-    else if (room.g) move(room.g, i, m);
+    else if (room.g) move(room.g, room.players.findIndex(p => p.ws === ws), m);
     room.seen = Date.now();
     send(room);
   });
-  ws.on('close', () => room && send(room));
+  ws.on('close', () => {
+    if (!room) return;
+    if (!room.g) { // гра ще не почалась: звільняємо місце
+      room.players = room.players.filter(p => p.ws !== ws);
+      if (!room.players.length) rooms.forEach((r, k) => r === room && rooms.delete(k));
+    }
+    send(room);
+  });
 });
 
 setInterval(() => rooms.forEach((r, k) => { // чистимо покинуті кімнати
@@ -170,4 +181,5 @@ async function bot(offset = 0) {
   setTimeout(() => bot(offset), 1000);
 }
 if (BOT_TOKEN && WEBAPP_URL) bot();
+else console.log('Бот вимкнений: немає BOT_TOKEN або WEBAPP_URL');
 server.listen(PORT, () => console.log('http://localhost:' + PORT));
