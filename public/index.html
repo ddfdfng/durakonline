@@ -40,6 +40,21 @@ body{background:radial-gradient(circle at 50% 40%,#1fa763,#0b6b3d 50%,#042b19) f
 @keyframes in{from{opacity:0;translate:0 -90px;scale:1.3;rotate:-18deg}}
 @keyframes glow{to{box-shadow:0 0 22px #ffd56a99}}
 @keyframes fall{to{translate:0 110vh;rotate:540deg}}
+
+*{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+.card:focus{outline:0}img{pointer-events:none}
+body{background:radial-gradient(circle at 50% 35%,#15804c,#0a4d2e 55%,#05261a) fixed}
+.chip{background:#04180f99;border:1px solid #ffffff14;box-shadow:none}
+.btn{background:#f4c95d;box-shadow:none;border-radius:14px}
+#menu{position:fixed;inset:0;z-index:30;overflow:auto;padding:28px 18px;background:radial-gradient(circle at 50% 0,#15804c,#05261a 75%)}
+#menu h1{font:800 44px Alegreya,serif;margin:8px 0}
+.tile{display:block;width:100%;max-width:360px;margin:10px auto;padding:18px;border:1px solid #ffffff1f;border-radius:18px;background:#ffffff12;color:#fff;font:800 19px "Alegreya Sans",sans-serif}
+.tile.main{background:#f4c95d;color:#1c2230}
+.shop{display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:360px;margin:auto}
+.shop .tile{margin:0;display:flex;flex-direction:column;align-items:center;gap:10px}
+.sk-vintage .card{background:#ead9ae;color:#4a3319;border:3px double #8a6a3a}.sk-vintage .card.red{color:#96321f}.sk-vintage .back{background:#6b4a2b}
+.sk-night .card{background:#161922;color:#f4d27a;border:1px solid #f4d27a}.sk-night .card.red{color:#ff6b6b}.sk-night .back{background:#0b0d12}
+.sk-neon .card{background:#120a2b;color:#4ef3ff;border:2px solid #4ef3ff;box-shadow:0 0 12px #4ef3ff99}.sk-neon .card.red{color:#ff4fd8;border-color:#ff4fd8;box-shadow:0 0 12px #ff4fd899}.sk-neon .back{background:#2a1260;border-color:#ff4fd8}
 </style></head><body>
 <div id="top">З’єднуємось…</div><div id="table" class="row"></div>
 <div><div id="status"></div><div id="actions"></div><div id="hand" class="row"></div></div>
@@ -48,6 +63,7 @@ const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
 const q = new URLSearchParams(location.search);
 const rand = () => Math.random().toString(36).slice(2, 10);
 let room = tg?.initDataUnsafe?.start_param || q.get('room');
+if (q.has('menu')) room = null;
 let uid = localStorage.getItem('uid'); if (!uid) localStorage.setItem('uid', uid = rand() + rand());
 const $ = id => document.getElementById(id);
 const faces = { 11: 'В', 12: 'Д', 13: 'К', 14: 'Т' };
@@ -66,7 +82,7 @@ function render({ game: g, opps, size, me, link }) {
   for (const id of ['table', 'hand', 'actions', 'status']) $(id).replaceChildren();
   if (!g) {
     $('top').textContent = `Чекаємо гравців: ${opps.length + 1} з ${size}`;
-    const url = link ? link + '?startapp=' + room : location.origin + '?room=' + room;
+    const url = link ? link + '?start=' + room : location.origin + '?room=' + room;
     $('actions').append(el('button', 'btn', 'Запросити друга', () => {
       const share = 'https://t.me/share/url?url=' + encodeURIComponent(url) + '&text=' + encodeURIComponent('Го в дурака!');
       tg?.initData ? tg.openTelegramLink(share) : prompt('Надішли другу це посилання', url);
@@ -182,14 +198,57 @@ render = state => {
   document.querySelectorAll('#top .chip').forEach((e, i) => e.prepend(avatar(state.opps.filter(o => o.name)[i])));
   document.querySelectorAll('#hand .card').forEach(draggable);
 };
-if (room) connect();
-else {
-  $('top').textContent = 'Нова кімната';
-  for (const n of [2, 3]) $('actions').append(el('button', 'btn', n === 2 ? 'На двох' : 'На трьох', () => {
+const NAMES = { classic: 'Класика', vintage: 'Вінтаж', night: 'Ніч', neon: 'Неон' };
+const skin = () => localStorage.getItem('skin') || 'classic';
+const wear = s => document.body.className = 'sk-' + s;
+wear(skin());
+function menu() {
+  const box = el('div', ''); box.id = 'menu'; document.body.append(box);
+  const sock = new WebSocket(location.origin.replace('http', 'ws'));
+  const say = (type, extra) => sock.readyState === 1 && sock.send(JSON.stringify({ type, uid, ...extra }));
+  let profile, page = 'home';
+  const go = p => { page = p; show(); };
+  const tile = (text, fn, cls = '') => el('button', 'tile ' + cls, text, fn);
+  const start = n => {
     room = rand() + '_' + n;
     history.replaceState(null, '', '?room=' + room + location.hash);
-    $('actions').replaceChildren();
-    connect();
-  }));
+    sock.close(); box.remove(); enter();
+  };
+  function show() {
+    box.replaceChildren(el('h1', '', page === 'shop' ? 'Магазин' : page === 'rules' ? 'Правила' : '♠ Дурак ♥'),
+      el('div', '', profile ? `🪙 ${profile.coins}` : 'Завантаження…'));
+    if (page === 'home') box.append(tile('Грати вдвох', () => start(2), 'main'), tile('Грати втрьох', () => start(3), 'main'),
+      tile('🛍 Магазин карт', () => go('shop')), tile('📖 Правила', () => go('rules')));
+    else {
+      if (page === 'rules') box.append(el('p', '', 'Підкидний дурак, 36 карт. Бий старшою картою тієї ж масті або козирем. Підкидати можна лише номінали, що вже на столі. Програє той, хто останній лишився з картами. Ставка 100 фішок.'));
+      else if (profile) {
+        const grid = el('div', 'shop');
+        for (const [id, price] of Object.entries(profile.prices)) {
+          const has = profile.owned.includes(id);
+          const item = tile('', () => {
+            if (!has) return say('buy', { skin: id });
+            localStorage.setItem('skin', id); wear(id); show();
+          });
+          const look = el('div', 'sk-' + id); look.append(card('14♥'));
+          item.append(look, el('span', '', NAMES[id]), el('small', '', skin() === id && has ? '✓ Обрано' : has ? 'Обрати' : `Купити за ${price} 🪙`));
+          grid.append(item);
+        }
+        box.append(grid);
+      }
+      box.append(tile('← Назад', () => go('home')));
+    }
+  }
+  sock.onopen = () => say('hello');
+  sock.onmessage = e => {
+    profile = JSON.parse(e.data);
+    if (!profile.owned.includes(skin())) wear('classic');
+    show();
+  };
+  show();
 }
+function enter() {
+  document.body.append(el('button', 'btn', '☰ Меню', () => location.replace(location.pathname + '?menu' + location.hash)));
+  connect();
+}
+if (room) enter(); else menu();
 </script></body></html>

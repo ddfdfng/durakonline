@@ -1,6 +1,6 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const { WebSocketServer } = require('ws');
-const { PORT = 3000, BOT_TOKEN, WEBAPP_URL, APP_LINK = '' } = process.env;
+const { PORT = 3000, BOT_TOKEN, WEBAPP_URL } = process.env;
 const page = path.join(__dirname, 'public', 'index.html');
 
 const server = http.createServer((req, res) => {
@@ -11,6 +11,9 @@ const server = http.createServer((req, res) => {
 const rooms = new Map();
 const bank = new Map(), STAKE = 100; // віртуальні фішки, живуть до перезапуску
 const coins = uid => bank.get(uid) ?? 1000;
+const PRICES = { classic: 0, vintage: 300, night: 500, neon: 800 }, inventory = new Map();
+const owned = uid => inventory.get(uid) || ['classic'];
+let botLink = ''; // посилання на бота, дізнаємось через getMe
 const rank = c => +c.slice(0, -1), suit = c => c.slice(-1);
 
 function deal(room) {
@@ -106,7 +109,7 @@ function send(room) {
       const j = (i + k + 1) % n, o = room.players[j];
       return { id: j, name: o.name, photo: o.photo, coins: coins(o.uid), online: o.ws.readyState === 1, cards: g?.hands[j].length };
     });
-    pl.ws.send(JSON.stringify({ link: APP_LINK, me: i, size: room.size, coins: coins(pl.uid), bank: g ? STAKE * n : 0, opps,
+    pl.ws.send(JSON.stringify({ link: botLink, me: i, size: room.size, coins: coins(pl.uid), bank: g ? STAKE * n : 0, opps,
       game: g && { hand: g.hands[i], table: g.table, trump: g.trump, trumpCard: g.trumpCard,
         deck: g.deck.length, att: g.att, def: g.def, passed: g.passed.has(i), over: g.over } }));
   });
@@ -117,6 +120,14 @@ new WebSocketServer({ server, maxPayload: 2048 }).on('connection', ws => {
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m) return;
+    if ((m.type === 'hello' || m.type === 'buy') && typeof m.uid === 'string') {
+      const have = owned(m.uid), price = PRICES[m.skin];
+      if (m.type === 'buy' && price > 0 && !have.includes(m.skin) && coins(m.uid) >= price) {
+        bank.set(m.uid, coins(m.uid) - price);
+        inventory.set(m.uid, [...have, m.skin]);
+      }
+      return ws.send(JSON.stringify({ coins: coins(m.uid), owned: owned(m.uid), prices: PRICES }));
+    }
     if (m.type === 'join' && !room) {
       if (typeof m.room !== 'string' || typeof m.uid !== 'string') return;
       const r = rooms.get(m.room) || { players: [], size: m.room.endsWith('_3') ? 3 : 2 };
@@ -147,12 +158,13 @@ async function bot(offset = 0) {
   const api = (method, body) => fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
   try {
+    if (!botLink) botLink = 'https://t.me/' + (await api('getMe', {})).result.username;
     const { result = [] } = await api('getUpdates', { offset, timeout: 30 });
     for (const u of result) {
       offset = u.update_id + 1;
       if (u.message?.text?.startsWith('/start'))
         await api('sendMessage', { chat_id: u.message.chat.id, text: 'Зіграємо в дурака?',
-          reply_markup: { inline_keyboard: [[{ text: 'Грати', web_app: { url: WEBAPP_URL } }]] } });
+          reply_markup: { inline_keyboard: [[{ text: 'Грати', web_app: { url: WEBAPP_URL + (/^\/start [\w-]{1,40}$/.test(u.message.text) ? '?room=' + u.message.text.slice(7) : '') } }]] } });
     }
   } catch (e) { console.error(e.message); }
   setTimeout(() => bot(offset), 1000);
