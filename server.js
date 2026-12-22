@@ -104,7 +104,7 @@ function send(room) {
     const g = room.g;
     const opps = room.players.slice(1).map((_, k) => {
       const j = (i + k + 1) % n, o = room.players[j];
-      return { id: j, name: o.name, coins: coins(o.uid), online: o.ws.readyState === 1, cards: g?.hands[j].length };
+      return { id: j, name: o.name, photo: o.photo, coins: coins(o.uid), online: o.ws.readyState === 1, cards: g?.hands[j].length };
     });
     pl.ws.send(JSON.stringify({ link: APP_LINK, me: i, size: room.size, coins: coins(pl.uid), bank: g ? STAKE * n : 0, opps,
       game: g && { hand: g.hands[i], table: g.table, trump: g.trump, trumpCard: g.trumpCard,
@@ -125,7 +125,8 @@ new WebSocketServer({ server, maxPayload: 2048 }).on('connection', ws => {
         if (r.players.length >= r.size) return ws.close(4000);
         n = r.players.push({ uid: m.uid }) - 1;
       }
-      Object.assign(r.players[n], { ws, name: String(m.name || 'Гравець').slice(0, 20) });
+      Object.assign(r.players[n], { ws, name: String(m.name || 'Гравець').slice(0, 20),
+        photo: typeof m.photo === 'string' && m.photo.startsWith('https://') && m.photo.length < 500 ? m.photo : '' });
       room = r; i = n; rooms.set(m.room, r);
       if (r.players.length === r.size && !r.g) deal(r);
     } else if (!room) return;
