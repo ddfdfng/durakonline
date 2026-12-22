@@ -9,9 +9,13 @@ const server = http.createServer((req, res) => {
 });
 
 const rooms = new Map();
+const bank = new Map(), STAKE = 100; // віртуальні фішки, живуть до перезапуску
+const coins = uid => bank.get(uid) ?? 1000;
 const rank = c => +c.slice(0, -1), suit = c => c.slice(-1);
 
 function deal(room) {
+  for (const p of room.players)
+    bank.set(p.uid, (coins(p.uid) < STAKE ? 1000 : coins(p.uid)) - STAKE);
   const deck = [];
   for (const s of '♠♥♦♣') for (let r = 6; r <= 14; r++) deck.push(r + s);
   for (let i = deck.length - 1; i > 0; i--) {
@@ -84,16 +88,25 @@ function move(g, p, m) {
   }
 }
 
+function payout(room) {
+  const g = room.g;
+  if (!g || g.over === null || g.paid) return;
+  g.paid = true;
+  const win = room.players.filter((_, i) => i !== g.over);
+  for (const p of win) bank.set(p.uid, coins(p.uid) + STAKE * room.players.length / win.length);
+}
+
 function send(room) {
+  payout(room);
   const n = room.players.length;
   room.players.forEach((pl, i) => {
     if (pl.ws.readyState !== 1) return;
     const g = room.g;
     const opps = room.players.slice(1).map((_, k) => {
       const j = (i + k + 1) % n, o = room.players[j];
-      return { id: j, name: o.name, online: o.ws.readyState === 1, cards: g?.hands[j].length };
+      return { id: j, name: o.name, coins: coins(o.uid), online: o.ws.readyState === 1, cards: g?.hands[j].length };
     });
-    pl.ws.send(JSON.stringify({ link: APP_LINK, me: i, size: room.size, opps,
+    pl.ws.send(JSON.stringify({ link: APP_LINK, me: i, size: room.size, coins: coins(pl.uid), bank: g ? STAKE * n : 0, opps,
       game: g && { hand: g.hands[i], table: g.table, trump: g.trump, trumpCard: g.trumpCard,
         deck: g.deck.length, att: g.att, def: g.def, passed: g.passed.has(i), over: g.over } }));
   });
